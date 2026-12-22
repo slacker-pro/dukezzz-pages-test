@@ -50,6 +50,19 @@ export function createNavigation(data){
     if(polygons[a].component!==polygons[b].component)throw new Error('Navigation portal crosses disconnected components');
     const p=vertex(va),q=vertex(vb);polygons[a].links.push({to:b,a:p,b:q});polygons[b].links.push({to:a,a:p,b:q});
   }
+  // Offline patch: doorway bridges. Native navmesh leaves a short non-walkable
+  // gap for some doors (the door itself was excluded from the bake), so the two
+  // sides are not adjacent polygons. A gate is a pair of boundary segments that
+  // map onto each other: crossing one lands at the same relative point on the
+  // other. It behaves like a portal across the gap and keeps height sampling
+  // (onPolygon) on the target side.
+  for(const gate of data.gates||[]){
+    const {a,b,a1,a2,b1,b2}=gate;
+    if(![a,b].every(Number.isSafeInteger)||a<0||b<0||a>=polygonCount||b>=polygonCount||a===b)throw new Error('Invalid navigation gate');
+    if(![a1,a2,b1,b2].every(p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)))throw new Error('Invalid navigation gate');
+    polygons[a].links.push({to:b,a:a1,b:a2,c:b1,d:b2,gate:true});
+    polygons[b].links.push({to:a,a:b1,b:b2,c:a1,d:a2,gate:true});
+  }
 
   function height(tri,x,z){
     if(x<tri.minX-SEAM||x>tri.maxX+SEAM||z<tri.minZ-SEAM||z>tri.maxZ+SEAM)return null;
@@ -87,13 +100,26 @@ export function createNavigation(data){
         if(pass===0&&t<0){const squared=ex*ex+ez*ez,along=squared?Math.max(0,Math.min(1,(-ax*ex-az*ez)/squared)):0;
           if(Math.hypot(ax+along*ex,az+along*ez)<=SEAM){t=0;u=along;reconciled=true;}}
         if(t<progress-1e-6||t < -1e-5||t>1+1e-5||u < -1e-5||u>1+1e-5)continue;
-        const probe=Math.min(1,Math.max(0,t)+(reconciled?SEAM*3:Math.min(.001*distance,.00005))/Math.max(distance,EPS));
-        const next=onPolygon(portal.to,origin.x+dx*probe,origin.z+dz*probe,referenceY);if(!next)continue;
-        const crossingY=portal.a[1]+u*(portal.b[1]-portal.a[1]);
+        let next,crossingY;
+        if(portal.gate){
+          const k=Math.max(0,Math.min(1,u)),nudge=Math.min(.001*distance,.00005);
+          const nx=dx/Math.max(distance,EPS),nz=dz/Math.max(distance,EPS);
+          crossingY=portal.c[1]+k*(portal.d[1]-portal.c[1]);
+          const gx=portal.c[0]+k*(portal.d[0]-portal.c[0]),gz=portal.c[2]+k*(portal.d[2]-portal.c[2]);
+          next=onPolygon(portal.to,gx+nx*nudge,gz+nz*nudge,crossingY)||onPolygon(portal.to,gx-nx*nudge,gz-nz*nudge,crossingY);
+        }else{
+          const probe=Math.min(1,Math.max(0,t)+(reconciled?SEAM*3:Math.min(.001*distance,.00005))/Math.max(distance,EPS));
+          next=onPolygon(portal.to,origin.x+dx*probe,origin.z+dz*probe,referenceY);
+          crossingY=portal.a[1]+u*(portal.b[1]-portal.a[1]);
+        }
+        if(!next)continue;
         if(Math.abs(next.position.y-crossingY)>maxStep+.03)continue;
-        if(!crossing||t<crossing.t)crossing={t,to:portal.to,y:next.position.y};
+        if(!crossing||t<crossing.t)crossing={t,to:portal.to,y:next.position.y,gate:portal.gate||false,location:next};
       }
       if(!crossing)return null;
+      // A gap jump lands on the target edge and does not continue the old
+      // straight line (the gap has width); finish this trace at the landing.
+      if(crossing.gate)return crossing.location;
       progress=crossing.t;current=crossing.to;referenceY=crossing.y;
     }
     return null;

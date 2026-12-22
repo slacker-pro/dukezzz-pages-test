@@ -4,7 +4,7 @@ import './map-symbols.js?v=3929714aed838739';
 import {bossGroups,battleEvidence,investmentCondition,shardDropStatus,rallyContainerHint} from './darkwater-boss-rewards.js?v=20261212-planner-1';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { loadMapScene } from './map-3d-loader.js?v=20261202-pages-live34-1';
-import { createNavigation } from './map-3d-navigation.js?v=20261022-map3d-launch-1';
+import { createNavigation } from './map-3d-navigation.js?v=20261222-suite-4';
 import { createRoamController, makeCameraGuard } from './map-3d-roam.js?v=20261222-suite-1';
 import { createRoamMinimap } from './map-3d-minimap.js?v=20261202-pages-live34-1';
 import { createFloorMinimap } from './map-3d-minimap-data.js?v=20261202-darkwater';
@@ -48,6 +48,21 @@ function clampOrbitCamera(){
   if(distance<.5)return;
   const safe=orbitGuard.distance(controls.target,camera.position);
   if(safe<distance-.05){camera.position.copy(controls.target).addScaledVector(offset.divideScalar(distance),safe);camera.updateMatrixWorld();}
+}
+// Offline patch: two inter-zone doors the native navigation bake left as
+// non-walkable gaps (author's point 1 = 样本收押区↔供电中心, point 2 =
+// 安保中心↔样本收押区). Each gate maps a doorway edge on one side to the
+// facing doorway edge on the other. Local polygon ids + world-space endpoints.
+const NATIVE_DOOR_GATES={
+  'layer02-1':[
+    {a:993,b:999,a1:[8.400001,455.804108,163.600006],a2:[11.733334,455.804108,163.648315],b1:[8.333334,455.804108,164.333344],b2:[11.733334,455.804108,164.333344]},
+    {a:993,b:996,a1:[11.733334,455.804108,163.648315],a2:[13,455.804108,163.666672],b1:[11.733334,455.804108,164.333344],b2:[13.066668,455.804108,164.400009]},
+    {a:476,b:467,a1:[9,455.804108,61.800003],a2:[13.066668,455.804108,61.800003],b1:[8.933333,455.670746,60.733337],b2:[13.066668,455.670746,60.733337]},
+  ],
+};
+function withLocalDoorGates(data){
+  const gates=NATIVE_DOOR_GATES[data.layerId];
+  return gates?.length?{...data,gates:[...(data.gates||[]),...gates]}:data;
 }
 const $ = id => document.getElementById(id);
 const UI = {
@@ -421,7 +436,7 @@ let renderer, scene, camera, controls, model, manifest, resizeObserver;
 let viewChosen = false;
 let navigationPromise;
 function navigationForMap() {
-  navigationPromise ??= readJson(`${DATA_ROOT}navigation.json?v=${VERSION}`).then(createNavigation).catch(error => {
+  navigationPromise ??= readJson(`${DATA_ROOT}navigation.json?v=${VERSION}`).then(data=>createNavigation(withLocalDoorGates(data))).catch(error => {
     navigationPromise = null;
     throw error;
   });
@@ -786,12 +801,47 @@ async function loadRoomRegions() {
   if (roam?.active) renderRoamUi();
 }
 
+// Offline patch: out-of-map pipe ends the author did not register. Found by
+// matching the large open ring rims of the `Offshore_Prop_LargePipeline_01_01`
+// geometry (8.2m mouth rings) to nearby non-walkable nav boundary edges:
+//   pair 1: point 3 (layer02-2, mouth at x=51.13) <-> point 4 (layer02-1, mouth at x=69.87)
+//   pair 2: layer02-2 (-6.3, 474.0, 193.95) <-> layer02-2 (-123.0, 114.0, 113.8), mouths facing east/south
+// `face` is the heading to take on arrival (turn out of the mouth). Walking into
+// one mouth warps to the other; repeated warping is suppressed until the player
+// has stepped out of the arrival zone, so holding a movement key cannot ping-pong.
+const PIPE_WARPS=[
+  {a:[50.9,470.14,120.41],b:[69.7,457.94,28.07],face:[Math.PI/2,Math.PI/2]},
+  {a:[-5.95,473.76,193.95],b:[-123,473.8,113.75],face:[-Math.PI/2,0]},
+];
+const PIPE_TRIGGER_RADIUS=.55;
+let pipeSuppressed=-1,pipeWarping=false;
+function checkPipeWarps(x,y,z){
+  if(pipeWarping)return;
+  let near=-1;
+  for(let i=0;i<PIPE_WARPS.length&&near<0;i++)for(let e=0;e<2;e++){
+    const p=PIPE_WARPS[i][e?'b':'a'];
+    if(Math.hypot(x-p[0],z-p[2])<PIPE_TRIGGER_RADIUS&&Math.abs(y-p[1])<1.5){near=i*2+e;break;}
+  }
+  if(near<0){pipeSuppressed=-1;return;}
+  if(near===pipeSuppressed)return;
+  const dest=near^1, target=PIPE_WARPS[dest>>1][dest&1?'b':'a'];
+  pipeSuppressed=dest;pipeWarping=true;
+  try{
+    const result=roam.teleport(target);
+    if(result?.ok){
+      const rs=roam.getState();
+      roam.rotate((rs.heading-PIPE_WARPS[dest>>1].face[dest&1])/.004,0);
+      toast(state.language==='en'?'Pipe shortcut → other end':'已通过管道 → 另一端');
+    }else pipeSuppressed=-1;
+  }finally{pipeWarping=false;}
+}
 function updateRoamPose(x, z, heading, y) {
+  checkPipeWarps(x,y,z);
   minimap?.update(x, z, heading, y);
   if (!roomLabel) return;
   if (roomsReady && (!lastRoomPose || x !== lastRoomPose.x || y !== lastRoomPose.y || z !== lastRoomPose.z)) {
     // Sample the avatar's torso in Unity space so a small floor seam cannot hide the room.
-    currentRoom = window.darkwaterRegions.roomAt(-x, y + .7, z, layerId);
+    currentRoom = window.darkwaterRegions.roomAt(-x, y + .7, z, stitched ? (y < 100 ? 'layer01-1' : y < 1000 ? 'layer02-1' : 'layer03-1') : layerId);
     if (!lastRoomPose) lastRoomPose = {};
     lastRoomPose.x = x;
     lastRoomPose.y = y;
