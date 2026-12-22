@@ -67,7 +67,7 @@ function cameraRayGroups(geometry) {
 // This is a local camera guard, not a replacement for the game's collision data.
 // Instances get small spatial entries; large merged meshes remain broad-phase
 // candidates. A strict triangle budget keeps dense scenery out of the frame loop.
-function makeCameraGuard(meshes){
+export function makeCameraGuard(meshes){
   const entries=[],cells=new Map(),large=[],cellSize=24;
   const matrix=new THREE.Matrix4(),instance=new THREE.Matrix4(),raycaster=new THREE.Raycaster(),proxy=new THREE.Mesh();proxy.matrixAutoUpdate=false;
   const key=(x,z)=>`${x}:${z}`;
@@ -125,17 +125,36 @@ function makeCameraGuard(meshes){
     }
     lastStats={candidates:candidates.length,raycastMeshes:count,triangles,testedTriangles,skipped};return Math.max(.45,closest<length?closest-.28:length);
   }
-  return {distance,getState:()=>({...lastStats,entries:entries.length})};
+  // True when the segment from origin to destination reaches it without
+  // hitting opaque scenery (same triangle budget as the camera boom probe).
+  function lineOfSight(origin,destination){
+    const length=origin.distanceTo(destination);if(length<.01)return true;
+    return distance(origin,destination)>=length-.02;
+  }
+  return {distance,lineOfSight,getState:()=>({...lastStats,entries:entries.length})};
 }
 
 /** Third-person local preview controller. All positions use the existing Three world space. */
-export function createRoamController({scene,camera,canvas,controls,navigation=null,collisionMeshes=[],requestRender=()=>{},onChange=()=>{},onPoseChange=()=>{},onError=()=>{}}={}){
+export function createRoamController({scene,camera,canvas,controls,navigation=null,collisionMeshes=[],requestRender=()=>{},onChange=()=>{},onPoseChange=()=>{},onInteract=()=>{},onMap=()=>{},onError=()=>{}}={}){
   if(!scene||!camera||!canvas||!controls)throw new Error('The roam controller needs scene, camera, canvas and orbit controls.');
   const explorer=makeExplorer();scene.add(explorer.root,explorer.shadow);
-  const heldKeys=new Set(),touchActions=new Set(),position=new THREE.Vector3(),lookTarget=new THREE.Vector3(),desiredCamera=new THREE.Vector3(),cameraOffset=new THREE.Vector3(),movement=new THREE.Vector3();
-  const forward=new THREE.Vector3(),right=new THREE.Vector3(),safeCamera=new THREE.Vector3();
+  const heldKeys=new Set(),touchActions=new Set(),position=new THREE.Vector3(),lookTarget=new THREE.Vector3(),rawLook=new THREE.Vector3(),desiredCamera=new THREE.Vector3(),cameraOffset=new THREE.Vector3(),movement=new THREE.Vector3();
+  const forward=new THREE.Vector3(),right=new THREE.Vector3(),safeCamera=new THREE.Vector3(),sightPoint=new THREE.Vector3();
   let active=false,fastFlight=false,mode='run',snapshot=null,navLocation=null,yaw=0,pitch=.24,facing=0,gait=0,limbAmount=0,elapsed=0,guardAt=-Infinity,navCameraAt=-Infinity,guardDistance=9,navCameraDistance=9;
-  let pointerId=null,lastPointerX=0,lastPointerY=0,disposed=false,guard=null,grounded=false,lastReason=null,lastMoved=0;
+  let pointerId=null,lastPointerX=0,lastPointerY=0,disposed=false,guard=null,guardMeshCount=-1,grounded=false,lastReason=null,lastMoved=0;
+  let pointerLocked=false,lockChangedAt=0,guardTick=0;
+  // Camera rig: the boom length is eased separately from the smoothed pivot so
+  // wall probes (sampled at a few Hz) never turn into per-frame distance pops.
+  let rigReady=false,boomDistance=9;
+  // Alt held while pointer-locked: software cursor for clicking markers/UI.
+  let altCursor=false,altX=0,altY=0,altHover=null,altDownTarget=null,altCursorEl=null;
+  // The collision mesh array may grow while a stitched map streams in.
+  const guardMeshes=()=>typeof collisionMeshes==='function'?collisionMeshes():(collisionMeshes||[]);
+  function syncGuard(){const list=guardMeshes();if(!guard||list.length!==guardMeshCount){guard=makeCameraGuard(list);guardMeshCount=list.length;}}
+  // 调试日志环：window.__vlog 留全量（含移动键），信标只回传 V/Esc/未知键与锁定生命周期
+  const vlog=[];
+  const VLOG_MOVING=new Set(Object.keys(KEY_ACTIONS));
+  function vlogPush(e,beacon=true){e.t=Math.round(performance.now());vlog.push(e);if(vlog.length>300)vlog.shift();window.__vlog=vlog;try{console.debug('[roam]',e);}catch{}if(beacon){try{fetch('/__vlog',{method:'POST',body:JSON.stringify(e),keepalive:true});}catch{}}}
   let landingOrigin=null,paused=null;
   let poseRevision=0,guardRevision=-1,navCameraRevision=-1;
   const followDistance=9,runSpeed=16,flySpeed=7,fastFlySpeed=16,eyeHeight=1.43;
@@ -177,14 +196,14 @@ export function createRoamController({scene,camera,canvas,controls,navigation=nu
       landingOrigin=options.inLift ? position.clone() : null;
     }
     paused=null;snapshot=capture();controls.enabled=false;clearInput();
-    grounded=mode==='run';lastReason=null;active=true;gait=0;limbAmount=0;elapsed=0;guardAt=-Infinity;navCameraAt=-Infinity;guardDistance=followDistance;navCameraDistance=followDistance;
-    if(!guard)guard=makeCameraGuard(collisionMeshes);
+    grounded=mode==='run';lastReason=null;active=true;gait=0;limbAmount=0;elapsed=0;guardAt=-Infinity;navCameraAt=-Infinity;guardDistance=followDistance;navCameraDistance=followDistance;rigReady=false;
+    syncGuard();
     explorer.root.visible=true;explorer.shadow.visible=grounded;camera.fov=58;camera.near=.08;camera.updateProjectionMatrix();setAvatarPosition();updateCamera(0,true);notify();requestRender();return result(true);
   }
   function exit({remember=false}={}){
     if(!active)return result(true);
     paused=remember?{navLocation,fastFlight}:null;
-    clearInput();active=false;fastFlight=false;navLocation=null;grounded=false;explorer.root.visible=false;explorer.shadow.visible=false;restore();lastReason=null;notify();requestRender();return result(true);
+    setAltCursor(false);clearInput();active=false;fastFlight=false;navLocation=null;grounded=false;explorer.root.visible=false;explorer.shadow.visible=false;restore();lastReason=null;notify();requestRender();return result(true);
   }
   function setMode(next){
     if(next==='walk')next='run';
@@ -196,7 +215,7 @@ export function createRoamController({scene,camera,canvas,controls,navigation=nu
       if(!ground){lastReason=navigation?'no-ground':'navigation-unavailable';onError(lastReason);notify();return result(false,lastReason);}
       navLocation=ground;position.copy(asPosition(ground.position));grounded=true;
     }else{grounded=false;navLocation=null;}
-    mode=next;clearInput();lastReason=null;poseRevision++;guardAt=-Infinity;navCameraAt=-Infinity;setAvatarPosition();notify();requestRender();return result(true);
+    mode=next;clearInput();lastReason=null;poseRevision++;guardAt=-Infinity;navCameraAt=-Infinity;setAvatarPosition();updateCamera(0,true);notify();requestRender();return result(true);
   }
   function teleport(value){
     const target=asPosition(value);if(!active||!target||!target.toArray().every(Number.isFinite))return result(false,'invalid-position');
@@ -205,10 +224,20 @@ export function createRoamController({scene,camera,canvas,controls,navigation=nu
     clearInput();setAvatarPosition();guardAt=-Infinity;navCameraAt=-Infinity;updateCamera(0,true);notify();requestRender();return result(true);
   }
   function updateCamera(dt,instant=false){
-    lookTarget.copy(position);lookTarget.y+=eyeHeight;
+    rawLook.copy(position);rawLook.y+=eyeHeight;
+    const first=instant||!rigReady;
+    if(first){lookTarget.copy(rawLook);rigReady=true;}
+    else{
+      // Ease the boom pivot instead of letting per-frame navmesh steps and the
+      // old lerp/snap hybrid rock the camera. Horizontal follows tighter than
+      // height so ramps and small floor seams do not bounce the view.
+      const kh=1-Math.exp(-dt*26),kv=1-Math.exp(-dt*14);
+      lookTarget.x+=(rawLook.x-lookTarget.x)*kh;lookTarget.z+=(rawLook.z-lookTarget.z)*kh;lookTarget.y+=(rawLook.y-lookTarget.y)*kv;
+      if(lookTarget.distanceToSquared(rawLook)>25)lookTarget.copy(rawLook);
+    }
     cameraOffset.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch));
     desiredCamera.copy(lookTarget).addScaledVector(cameraOffset,followDistance);
-    if(instant||(navCameraRevision!==poseRevision&&elapsed-navCameraAt>=.2)){
+    if(instant||(navCameraRevision!==poseRevision&&elapsed-navCameraAt>=.12)){
       navCameraRevision=poseRevision;navCameraAt=elapsed;navCameraDistance=followDistance;
       if(mode==='run'&&navLocation&&navigation?.move){
         // The source navigation mesh has walls/edges but no ceiling volumes.
@@ -217,23 +246,27 @@ export function createRoamController({scene,camera,canvas,controls,navigation=nu
         if(horizontal>.01){const trace=navigation.move(navLocation,{x:cameraOffset.x/horizontal*traceLength,z:cameraOffset.z/horizontal*traceLength},{radius:.05,maxStep:.75,slide:false});if(trace?.blocked)navCameraDistance=Math.max(.7,Math.max(0,trace.movedDistance-.18)/horizontal);}
       }
     }
-    if(instant||(guardRevision!==poseRevision&&elapsed-guardAt>=.1)){
+    if(instant||(guardRevision!==poseRevision&&elapsed-guardAt>=.06)){
       guardRevision=poseRevision;guardAt=elapsed;guardDistance=guard?.distance(lookTarget,desiredCamera)??followDistance;
     }
     // After a map transfer, the normal boom can extend through the back of
     // a small lift. Ease it back to full length as we walk away from the door.
     const limit=landingOrigin ? 3.95+position.distanceTo(landingOrigin) : followDistance;
     if(limit>=followDistance)landingOrigin=null;
-    const distance=Math.min(limit,followDistance,guardDistance,mode==='run'?navCameraDistance:followDistance);
-    safeCamera.copy(lookTarget).addScaledVector(cameraOffset,distance);
-    // Pull in immediately at a nearby obstacle; easing only the outward motion
-    // avoids deliberately interpolating a camera through the detected surface.
-    if(instant||camera.position.distanceTo(lookTarget)>distance+.15)camera.position.copy(safeCamera);
-    else camera.position.lerp(safeCamera,1-Math.exp(-dt*14));
-    camera.lookAt(lookTarget);camera.updateMatrixWorld(true);controls.target.copy(lookTarget);
-    explorer.root.visible=active&&distance>.75;
-    // After a short turn, finish the last pending probe even if easing has settled.
-    return camera.position.distanceToSquared(safeCamera)>.0001||guardRevision!==poseRevision||(mode==='run'&&navCameraRevision!==poseRevision);
+    const targetDistance=Math.min(limit,followDistance,guardDistance,mode==='run'?navCameraDistance:followDistance);
+    if(first)boomDistance=targetDistance;
+    else if(targetDistance<boomDistance){
+      // Retract fast so the camera stays in front of the detected surface
+      // (hard-clamped just inside the probe's safety margin), then let it
+      // drift back out slowly as the obstruction clears.
+      boomDistance+=(targetDistance-boomDistance)*(1-Math.exp(-dt*30));
+      boomDistance=Math.min(boomDistance,targetDistance+.1);
+    }else boomDistance+=(targetDistance-boomDistance)*(1-Math.exp(-dt*5));
+    boomDistance=clamp(boomDistance,.4,followDistance);
+    safeCamera.copy(lookTarget).addScaledVector(cameraOffset,boomDistance);
+    camera.position.copy(safeCamera);camera.lookAt(lookTarget);camera.updateMatrixWorld(true);controls.target.copy(lookTarget);
+    explorer.root.visible=active&&boomDistance>.75;
+    return !first&&(lookTarget.distanceToSquared(rawLook)>.000001||Math.abs(boomDistance-targetDistance)>.001||guardRevision!==poseRevision||(mode==='run'&&navCameraRevision!==poseRevision));
   }
   function update(dt=1/60){
     if(!active||disposed)return false;dt=Number.isFinite(dt)?clamp(dt,0,.05):0;elapsed+=dt;
@@ -262,31 +295,131 @@ export function createRoamController({scene,camera,canvas,controls,navigation=nu
     explorer.legs[0].rotation.x=swing;explorer.legs[1].rotation.x=-swing;explorer.arms[0].rotation.x=-swing-(mode==='fly'?.2:0);explorer.arms[1].rotation.x=swing-(mode==='fly'?.2:0);explorer.body.rotation.x=mode==='fly'&&inputMoving?-.08:0;
     setAvatarPosition();
     if(mode==='run'){explorer.shadow.visible=true;explorer.shadow.position.set(position.x,position.y+.035,position.z);}else explorer.shadow.visible=false;
+    if((guardTick++%20)===0)syncGuard();
     const cameraMoving=updateCamera(dt);
     return inputMoving||cameraMoving||Math.abs(limbAmount-targetAmount)>.002;
   }
-  function getState(){return {active,mode,fastFlight,position:position.toArray(),heading:yaw,pitch,grounded,avatarVisible:explorer.root.visible,navigationReady:Boolean(navigation),navigationPolygon:navLocation?.polygon??null,lastReason,input:[...new Set([...touchActions,...[...heldKeys].map(code=>KEY_ACTIONS[code])])],cameraDistance:camera.position.distanceTo(lookTarget),lastMoved,cameraGuard:guard?.getState()||null};}
+  function getState(){return {active,mode,fastFlight,position:position.toArray(),heading:yaw,pitch,grounded,pointerLocked,lockChangedAt,altCursor,avatarVisible:explorer.root.visible,navigationReady:Boolean(navigation),navigationPolygon:navLocation?.polygon??null,lastReason,input:[...new Set([...touchActions,...[...heldKeys].map(code=>KEY_ACTIONS[code])])],cameraDistance:camera.position.distanceTo(lookTarget),cameraBoom:boomDistance,lastMoved,cameraGuard:guard?.getState()||null};}
   function keydown(event){
+    vlogPush({ev:'key',code:event.code,active,dp:event.defaultPrevented,ae:(event.target?.id||event.target?.tagName||'-')},!VLOG_MOVING.has(event.code));
     if(!active||event.defaultPrevented)return;
     if(editing(event.target)){clearInput();return;}
+    if(event.code==='AltLeft'||event.code==='AltRight'){
+      if(pointerLocked){event.preventDefault();if(!event.repeat)setAltCursor(true);}
+      return;
+    }
     if(event.altKey||event.metaKey||togglesFilter(event))return;
-    if(event.code==='Escape'){event.preventDefault();exit();return;}
+    if(event.code==='Escape'){
+      if(document.pointerLockElement===canvas||pointerLocked){document.exitPointerLock?.();lockChangedAt=performance.now();return;}
+      if(performance.now()-lockChangedAt<400)return;
+      event.preventDefault();exit();return;
+    }
+    if(event.code==='KeyV'){event.preventDefault();togglePointerLock();return;}
+    if(event.code==='KeyF'&&!event.ctrlKey){event.preventDefault();if(!event.repeat)onInteract?.();return;}
+    if(event.code==='KeyM'){event.preventDefault();if(!event.repeat)onMap?.();return;}
     const action=KEY_ACTIONS[event.code];if(!action)return;
     if(action==='fast'){if(mode==='fly'){event.preventDefault();if(!event.repeat)setInput('fast',!fastFlight);}return;}
     if(mode==='run'&&(action==='up'||action==='down'))return;
     event.preventDefault();if(!heldKeys.has(event.code)){heldKeys.add(event.code);requestRender();}
   }
-  function keyup(event){if(heldKeys.delete(event.code)&&active){if(!editing(event.target)&&!togglesFilter(event))event.preventDefault();requestRender();}}
-  function pointerdown(event){if(!active||pointerId!==null||!(event.pointerType==='touch'||event.button===0))return;event.preventDefault();pointerId=event.pointerId;lastPointerX=event.clientX;lastPointerY=event.clientY;canvas.setPointerCapture?.(pointerId);}
+  function keyup(event){
+    if(event.code==='AltLeft'||event.code==='AltRight'){if(altCursor){event.preventDefault();setAltCursor(false);}return;}
+    if(heldKeys.delete(event.code)&&active){if(!editing(event.target)&&!togglesFilter(event))event.preventDefault();requestRender();}
+  }
+  function pointerdown(event){if(!active||pointerId!==null||document.pointerLockElement===canvas||!(event.pointerType==='touch'||event.button===0))return;event.preventDefault();pointerId=event.pointerId;lastPointerX=event.clientX;lastPointerY=event.clientY;canvas.setPointerCapture?.(pointerId);}
   function pointermove(event){if(!active||event.pointerId!==pointerId)return;event.preventDefault();rotate(event.clientX-lastPointerX,event.clientY-lastPointerY);lastPointerX=event.clientX;lastPointerY=event.clientY;}
   function pointerup(event){if(event.pointerId!==pointerId)return;try{if(canvas.hasPointerCapture?.(pointerId))canvas.releasePointerCapture(pointerId);}catch{/* Browser already released capture. */}pointerId=null;}
+  let lockIntent=false,lockRetries=0,lastLockFailAt=0;
+  function togglePointerLock(){
+    const locked=document.pointerLockElement===canvas||pointerLocked;
+    vlogPush({ev:'toggle',locked});
+    if(locked){lockIntent=false;lockRetries=0;document.exitPointerLock?.();lockChangedAt=performance.now();return;}
+    lockIntent=true;lockRetries=0;requestLock();
+  }
+  function requestLock(){
+    vlogPush({ev:'req'});
+    try{const request=canvas.requestPointerLock?.();if(request&&request.then){request.then(()=>vlogPush({ev:'reqOk'}),()=>lockRequestFailed());}}
+    catch{/* Pointer lock unavailable. */lockRequestFailed();}
+  }
+  function lockRequestFailed(){
+    const now=performance.now();
+    if(now-lastLockFailAt<400)return;   // promise reject and pointerlockerror fire as a pair
+    lastLockFailAt=now;
+    vlogPush({ev:'fail',retries:lockRetries,locked:document.pointerLockElement===canvas,intent:lockIntent});
+    if(!lockIntent||document.pointerLockElement===canvas)return;
+    // Chrome refuses re-lock within ~1-2s of the user exiting via Esc
+    // (SecurityError). Retry once on a timer instead of dying silently.
+    if(lockRetries<1){lockRetries++;setTimeout(()=>{if(lockIntent&&document.pointerLockElement!==canvas){vlogPush({ev:'retry'});requestLock();}},1400);}
+    else onError('pointer-lock-refused');
+  }
+  function pointerLockChange(){pointerLocked=document.pointerLockElement===canvas;lockChangedAt=performance.now();vlogPush({ev:'plchange',locked:pointerLocked});if(pointerLocked){lockIntent=false;lockRetries=0;pointerId=null;clearInput();}else setAltCursor(false);notify();}
+  function mouseMove(event){
+    if(!active||!pointerLocked)return;const dx=event.movementX||0,dy=event.movementY||0;
+    if(altCursor){
+      if(!dx&&!dy)return;
+      const rect=canvas.getBoundingClientRect();
+      altX=clamp(altX+dx,rect.left,rect.right-1);altY=clamp(altY+dy,rect.top,rect.bottom-1);
+      updateAltCursor();return;
+    }
+    if(dx||dy)rotate(dx,dy);
+  }
+  // ---- Alt software cursor (view-lock mode) ----
+  // Pointer lock hides the OS cursor and fixes its events on the canvas. While
+  // Alt is held we keep the lock but move a DOM cursor and route a left click
+  // to whatever marker/button sits under it, so the map UI stays usable.
+  function ensureAltCursor(){
+    if(altCursorEl)return altCursorEl;
+    const el=document.createElement('div');el.className='roam-alt-cursor';el.id='roam-alt-cursor';el.hidden=true;el.setAttribute('aria-hidden','true');
+    el.innerHTML='<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4 2.5 4 19.2 8.6 15.2 11.5 21.6 14.5 20.2 11.6 13.9 17.8 13.4Z" fill="#fff" stroke="#10131c" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+    (canvas.parentElement||document.body).append(el);altCursorEl=el;return el;
+  }
+  function altTargetAt(x,y){
+    const el=document.elementFromPoint(x,y);if(!el||el===canvas)return null;
+    const target=el.closest?.('button,a[href],select,input,textarea,summary,label,[role="button"]');
+    return target&&target!==canvas?target:null;
+  }
+  function clearAltHover(){if(altHover){altHover.classList.remove('alt-hover');altHover=null;}}
+  function updateAltCursor(){
+    const el=ensureAltCursor(),rect=canvas.getBoundingClientRect();
+    el.style.transform=`translate3d(${(altX-rect.left-3).toFixed(1)}px,${(altY-rect.top-3).toFixed(1)}px,0)`;
+    const target=altTargetAt(altX,altY);
+    if(target!==altHover){clearAltHover();altHover=target;altHover?.classList.add('alt-hover');}
+  }
+  function setAltCursor(on){
+    on=Boolean(on&&active&&pointerLocked);
+    if(altCursor===on)return;
+    altCursor=on;altDownTarget=null;
+    if(on){
+      const rect=canvas.getBoundingClientRect();
+      altX=rect.left+rect.width/2;altY=rect.top+rect.height/2;
+      const el=ensureAltCursor();el.hidden=false;updateAltCursor();
+    }else{clearAltHover();if(altCursorEl)altCursorEl.hidden=true;}
+    notify();
+  }
+  function altPointerStart(event){
+    if(!altCursor||!active||!pointerLocked||event.button!==0)return;
+    const target=altTargetAt(altX,altY);if(!target)return;
+    event.preventDefault();event.stopPropagation();
+    if(!altDownTarget){altDownTarget=target;target.classList.add('alt-press');}
+  }
+  function altPointerEnd(event){
+    if(!altCursor||!altDownTarget)return;
+    if(event.button!==0&&event.type!=='pointercancel')return;
+    event.preventDefault();event.stopPropagation();
+    const target=altDownTarget;altDownTarget=null;target.classList.remove('alt-press');
+    updateAltCursor();
+    if(event.type!=='pointercancel'&&target===altTargetAt(altX,altY))target.click();
+  }
+  function blur(){clearInput();setAltCursor(false);}
   function focus(event){
     if(editing(event.target))clearInput();
     else if(markerFilter(event.target)&&heldKeys.delete('Space'))requestRender();
   }
-  const contextmenu=event=>{if(active)event.preventDefault();},visibility=()=>{if(document.hidden)clearInput();};
-  window.addEventListener('keydown',keydown);window.addEventListener('keyup',keyup);window.addEventListener('blur',clearInput);document.addEventListener('visibilitychange',visibility);document.addEventListener('focusin',focus);
+  const contextmenu=event=>{if(active)event.preventDefault();},visibility=()=>{if(document.hidden){clearInput();setAltCursor(false);}};
+  window.addEventListener('keydown',keydown);window.addEventListener('keyup',keyup);window.addEventListener('blur',blur);document.addEventListener('visibilitychange',visibility);document.addEventListener('focusin',focus);document.addEventListener('pointerlockchange',pointerLockChange);document.addEventListener('pointerlockerror',lockRequestFailed);document.addEventListener('mousemove',mouseMove);
+  window.addEventListener('pointerdown',altPointerStart,true);window.addEventListener('mousedown',altPointerStart,true);window.addEventListener('pointerup',altPointerEnd,true);window.addEventListener('mouseup',altPointerEnd,true);
   canvas.addEventListener('pointerdown',pointerdown);canvas.addEventListener('pointermove',pointermove);canvas.addEventListener('pointerup',pointerup);canvas.addEventListener('pointercancel',pointerup);canvas.addEventListener('lostpointercapture',pointerup);canvas.addEventListener('contextmenu',contextmenu);
-  function dispose(){if(disposed)return;exit();disposed=true;window.removeEventListener('keydown',keydown);window.removeEventListener('keyup',keyup);window.removeEventListener('blur',clearInput);document.removeEventListener('visibilitychange',visibility);document.removeEventListener('focusin',focus);canvas.removeEventListener('pointerdown',pointerdown);canvas.removeEventListener('pointermove',pointermove);canvas.removeEventListener('pointerup',pointerup);canvas.removeEventListener('pointercancel',pointerup);canvas.removeEventListener('lostpointercapture',pointerup);canvas.removeEventListener('contextmenu',contextmenu);scene.remove(explorer.root,explorer.shadow);explorer.dispose();}
-  return {get active(){return active;},enter,exit,setMode,update,getState,setInput,rotate,teleport,clearInput,dispose};
+  function dispose(){if(disposed)return;exit();disposed=true;window.removeEventListener('keydown',keydown);window.removeEventListener('keyup',keyup);window.removeEventListener('blur',blur);document.removeEventListener('visibilitychange',visibility);document.removeEventListener('focusin',focus);document.removeEventListener('pointerlockchange',pointerLockChange);document.removeEventListener('pointerlockerror',lockRequestFailed);document.removeEventListener('mousemove',mouseMove);window.removeEventListener('pointerdown',altPointerStart,true);window.removeEventListener('mousedown',altPointerStart,true);window.removeEventListener('pointerup',altPointerEnd,true);window.removeEventListener('mouseup',altPointerEnd,true);canvas.removeEventListener('pointerdown',pointerdown);canvas.removeEventListener('pointermove',pointermove);canvas.removeEventListener('pointerup',pointerup);canvas.removeEventListener('pointercancel',pointerup);canvas.removeEventListener('lostpointercapture',pointerup);canvas.removeEventListener('contextmenu',contextmenu);altCursorEl?.remove();altCursorEl=null;scene.remove(explorer.root,explorer.shadow);explorer.dispose();}
+  function lineOfSight(x,y,z){if(!active||!guard)return true;sightPoint.set(x,y,z);return guard.lineOfSight(camera.position,sightPoint);}
+  return {get active(){return active;},enter,exit,setMode,update,getState,setInput,rotate,teleport,clearInput,lineOfSight,dispose};
 }

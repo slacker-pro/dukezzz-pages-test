@@ -72,9 +72,9 @@ body[data-roaming=true] .lift-arrow {
   box-shadow:0 1px 4px #0006;
 }
 body[data-roaming=true] .lift-stop .marker-label { bottom:47px }
-body[data-roaming=true] .lift-stop:is(:hover,:focus-visible) { z-index:16!important }
-body[data-roaming=true] .lift-stop:is(:hover,:focus-visible) .marker-label { display:none }
-body[data-roaming=true] .lift-stop:is(:hover,:focus-visible) .lift-destination {
+body[data-roaming=true] .lift-stop:is(:hover,:focus-visible,.alt-hover) { z-index:16!important }
+body[data-roaming=true] .lift-stop:is(:hover,:focus-visible,.alt-hover) .marker-label { display:none }
+body[data-roaming=true] .lift-stop:is(:hover,:focus-visible,.alt-hover) .lift-destination {
   display:block;
   position:absolute;
   bottom:47px;

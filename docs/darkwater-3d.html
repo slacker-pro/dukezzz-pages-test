@@ -11,8 +11,8 @@
   <script src="theme.js"></script>
   <script src="i18n.js?v=20261219-refresh-1" defer></script>
   <script src="map-point-visibility.js?v=bce5b63601bfa401"></script>
-  <link rel="stylesheet" href="map-3d.css?v=926bc048e2535a85">
-  <link rel="stylesheet" href="map-3d-roam.css?v=20261202-darkwater-zones-1"><link rel="stylesheet" href="darkwater-layers.css?v=20261217-roam-1">
+  <link rel="stylesheet" href="map-3d.css?v=20261222-suite-1">
+  <link rel="stylesheet" href="map-3d-roam.css?v=20261222-suite-1"><link rel="stylesheet" href="darkwater-layers.css?v=20261222-suite-1">
   <link rel="stylesheet" href="darkwater-author-guide.css?v=20261209-darkwater-sublayers-1">
   <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
 <link rel="stylesheet" href="tool-directory.css?v=20261202-catalog-parity-1"><script defer blocking="render" src="tool-directory.js?v=20261202-catalog-parity-1"></script>
@@ -51,6 +51,7 @@
         <canvas id="scene-canvas" aria-label="可旋转、缩放的黑水三维地图"></canvas>
         <div id="marker-layer" class="marker-layer" aria-label="地图点位"></div>
         <div class="stage-top"><div class="stage-count"><span class="live-dot"></span><span id="visible-count">读取中…</span></div><span id="view-label" class="view-label" data-ui="perspective">自由视角</span></div>
+        <div id="roam-interact" class="roam-interact" role="status" aria-live="polite" hidden></div>
         <div id="loading-panel" class="loading-panel" role="status" aria-live="polite"><div class="loading-icon" aria-hidden="true"></div><strong id="loading-title">正在打开黑水基地</strong><span id="loading-detail">读取场景与点位…</span><progress id="loading-progress" max="100"></progress><button id="retry-load" type="button" data-ui="retry" hidden>重新加载</button></div>
         <div id="empty-points" class="empty-points" hidden><span data-ui="noPoints">没有符合筛选的点位</span><button id="empty-reset" type="button" data-ui="resetFilters">重置筛选</button></div>
         <div class="zoom-tools"><button id="zoom-in" type="button" aria-label="放大">＋</button><button id="zoom-out" type="button" aria-label="缩小">−</button></div>
@@ -59,7 +60,7 @@
         <section id="roam-panel" class="roam-panel" role="group" aria-label="漫游控制" data-ui-aria="roamControls" hidden>
           <div class="roam-room"><span data-ui="currentRoom">当前房间</span><strong id="roam-room" role="status" aria-live="polite" aria-atomic="true">…</strong></div>
           <div class="roam-actions"><button id="roam-mode-run" type="button" aria-pressed="true" data-ui="roamRun">跑步</button><button id="roam-mode-fly" type="button" aria-pressed="false" data-ui="roamFly">飞行</button><button id="roam-flight-fast" type="button" aria-pressed="false" data-ui="roamFast" hidden>加速</button><button id="roam-exit" class="roam-exit" type="button" data-ui="roamExit">退出</button></div>
-          <div class="roam-panel-foot"><span id="roam-status" role="status" aria-live="polite">第三人称 · 跑步</span><details id="roam-help" class="roam-help"><summary data-ui="roamHelp">操作说明</summary><div class="roam-help-content"><p class="roam-desktop-help" data-ui="roamDesktopHelp">WASD 移动 · 左键拖动环视</p><p class="roam-desktop-help" data-ui="roamFlyHelp">Space 上升 · C 下降 · 点按 Shift 切换加速。Ctrl+W 会关闭网页。</p><p class="roam-touch-help" data-ui="roamTouchHelp">方向键移动 · 拖动环视 · ↑/↓ 升降 · 点按加速</p></div></details></div>
+          <div class="roam-panel-foot"><span id="roam-status" role="status" aria-live="polite">第三人称 · 跑步</span><details id="roam-help" class="roam-help"><summary data-ui="roamHelp">操作说明</summary><div class="roam-help-content"><p class="roam-desktop-help" data-ui="roamDesktopHelp">WASD 移动 · 左键拖动环视 · V 锁定视角（F 传送 · 按住 Alt 唤出鼠标）</p><p class="roam-desktop-help" data-ui="roamFlyHelp">Space 上升 · C 下降 · 点按 Shift 切换加速。Ctrl+W 会关闭网页。</p><p class="roam-touch-help" data-ui="roamTouchHelp">方向键移动 · 拖动环视 · ↑/↓ 升降 · 点按加速</p></div></details></div>
         </section>
         <div id="roam-touch" class="roam-touch" hidden>
           <div class="roam-dpad" role="group" aria-label="移动方向" data-ui-aria="roamMoveControls">
@@ -80,6 +81,6 @@
   <noscript><div class="no-script">此地图需要启用 JavaScript / JavaScript is required.</div></noscript>
   <script src="darkwater-regions.js?v=20261202-darkwater-tactical-1"></script><script src="darkwater-layers.js?v=20261219-beta353-1"></script>
   <script type="module" src="darkwater-author-guide.js?v=20261212-planner-1"></script>
-  <script type="module" src="map-3d.js?v=20261219-beta353-1"></script>
+  <script type="module" src="map-3d.js?v=20261222-suite-1"></script>
 </body>
 </html>
