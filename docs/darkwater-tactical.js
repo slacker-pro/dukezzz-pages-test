@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createTacticalArrows } from './darkwater-tactical-arrows.js?v=20261210-map-update-1';
-import { createTacticalPois, readPoints, resolvePointFloor } from './darkwater-tactical-pois.js?v=20261219-beta353-1';
-import { createPersonalMapTools } from './darkwater-tactical-personal.js?v=20261219-refresh-1';
+import { createTacticalPois, readPoints, resolvePointFloor } from './darkwater-tactical-pois.js?v=20261222-suite-3';
+import { createPersonalMapTools } from './darkwater-tactical-personal.js?v=20261222-suite-3';
 import {floorOfLayer,mapLayerCounts,modelBounds,sliceMesh,containsPosition,submapLabel} from './darkwater-tactical-slices.js?v=20261212-darkwater-1';
 import {createLayerVisibility,applySliceGeometry,createLiftLinks} from './darkwater-tactical-structure.js?v=20261212-darkwater-1';
 
@@ -43,6 +43,68 @@ const words = {
 };
 let language = window.DUKE_I18N.language;
 const text = key => words[key][Number(language === 'en')];
+// M key hand-off from the 3D roam page: the 3D world and this page share x/z;
+// this page only scales y by 1.5 and offsets each floor. `here=x,y,z` carries
+// three-world coordinates, `heading` is the roam yaw (radians), optional.
+const hereSpot = (() => {
+  const params = new URLSearchParams(location.search);
+  const values = (params.get('here') || '').split(',').map(Number);
+  if (values.length !== 3 || values.some(value => !Number.isFinite(value))) return null;
+  const heading = Number(params.get('heading'));
+  const rawFloor = Number(params.get('floor'));
+  const level = [1, 2, 3].includes(rawFloor) ? rawFloor : (floorOfLayer(params.get('layer')) || null);
+  return {x: values[0], y: values[1], z: values[2], heading: Number.isFinite(heading) ? heading : null, floor: level};
+})();
+const hereMarker = hereSpot ? (() => {
+  const el = document.createElement('div');
+  el.id = 'tactical-here';
+  el.hidden = true;
+  el.innerHTML = '<span class="tactical-here-ring"></span><span class="tactical-here-arrow"></span><span class="tactical-here-dot"></span><span class="tactical-here-label"></span>';
+  stage.append(el);
+  return el;
+})() : null;
+// Opened as a full-screen overlay from the 3D roam page (embed=1): closing must
+// only dismiss the overlay, never navigate/reload the live 3D scene. Both the
+// page's own "3D roam" link and M/Esc ask the parent to close.
+const embedMode = new URLSearchParams(location.search).has('embed');
+if (embedMode) {
+  document.documentElement.classList.add('embed');
+  const closeEmbed = () => { try { parent.postMessage({type:'darkwater-close-explore'}, location.origin); } catch { /* standalone */ } };
+  window.addEventListener('keydown', event => {
+    if (event.code !== 'KeyM' && event.key !== 'Escape') return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (!event.repeat) closeEmbed();
+  }, true);
+  document.getElementById('to-roam')?.addEventListener('click', event => {
+    event.preventDefault();
+    closeEmbed();
+  });
+}
+// "Teleport nearby" asks the 3D parent to pick a safe navmesh landing point,
+// move the rover there and dismiss the overlay. Only a failure comes back, so
+// the POI detail button can show the reason and become usable again.
+let teleportNearSeq = 0;
+const teleportNearWaiters = new Map();
+if (embedMode) {
+  window.addEventListener('message', event => {
+    if (event.origin !== location.origin || event.data?.type !== 'darkwater-teleport-result') return;
+    const waiter = teleportNearWaiters.get(event.data.requestId);
+    if (waiter) { teleportNearWaiters.delete(event.data.requestId); waiter(event.data); }
+  });
+}
+function requestTeleportNear(target) {
+  return new Promise(resolve => {
+    if (!embedMode) { resolve({ok:false, reason:'not-embedded'}); return; }
+    const requestId = 'teleport:' + (++teleportNearSeq);
+    const timer = setTimeout(() => {
+      teleportNearWaiters.delete(requestId);
+      resolve({ok:false, reason:'timeout'});
+    }, 8000);
+    teleportNearWaiters.set(requestId, result => { clearTimeout(timer); resolve(result); });
+    parent.postMessage({type:'darkwater-teleport-near', requestId, target}, location.origin);
+  });
+}
+let hereFocused = false;
 let floor = 0, request = null, renderer, controls, model, ground, grid;
 let activeLayer = null, sliceBounds = null, atlasRequest;
 let mapPois, personalTools;
@@ -508,6 +570,7 @@ function paintMap(onlyFloor) {
   renderer.render(scene,camera);
   $('map-zoom').value = Math.log2(camera.zoom);
   positionLabels(onlyFloor);
+  positionHere();
   for (const tool of mapTools) tool.update(onlyFloor);
 }
 function resize() {
@@ -761,6 +824,51 @@ function positionLabels(onlyFloor) {
     placed.push({left,right:left+w,top,bottom:top+h});
   }
 }
+const hereWorld = new THREE.Vector3(), hereVector = new THREE.Vector3(), hereTip = new THREE.Vector3();
+function hereLayer() {
+  if (!hereSpot || !model) return null;
+  const level = hereSpot.floor ?? (Number.isInteger(floor) ? floor : null);
+  const layer = level && displayedFloor(level);
+  if (!layer) return null;
+  if (floor !== 'all' && floor !== level) return null;
+  return layer;
+}
+function herePosition() {
+  const layer = hereLayer();
+  if (!layer) return null;
+  hereWorld.set(hereSpot.x, hereSpot.y * 1.5 + layer.position.y, hereSpot.z);
+  return hereWorld;
+}
+function focusHere() {
+  const target = herePosition();
+  if (!target) return;
+  const destination = target.clone();
+  camera.position.add(destination.clone().sub(controls.target));
+  controls.target.copy(destination);
+  controls.update();
+  zoom(Math.max(camera.zoom, 2));
+  invalidate();
+}
+function positionHere() {
+  if (!hereMarker) return;
+  const target = herePosition();
+  if (!target) { hereMarker.hidden = true; return; }
+  hereVector.copy(target).project(camera);
+  if (hereVector.z < -1 || hereVector.z > 1) { hereMarker.hidden = true; return; }
+  const x = (hereVector.x + 1) * width / 2, y = (1 - hereVector.y) * height / 2;
+  hereMarker.hidden = false;
+  hereMarker.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+  const label = hereMarker.querySelector('.tactical-here-label');
+  const labelText = language === 'en' ? 'You are here' : '当前位置';
+  if (label.textContent !== labelText) label.textContent = labelText;
+  const arrow = hereMarker.querySelector('.tactical-here-arrow');
+  if (hereSpot.heading === null) { arrow.style.display = 'none'; return; }
+  arrow.style.display = '';
+  const dx = -Math.sin(hereSpot.heading), dz = -Math.cos(hereSpot.heading);
+  hereTip.set(hereSpot.x + dx * 4, target.y, hereSpot.z + dz * 4).project(camera);
+  const tx = (hereTip.x + 1) * width / 2, ty = (1 - hereTip.y) * height / 2;
+  arrow.style.transform = `rotate(${Math.atan2(ty - y, tx - x) * 180 / Math.PI + 90}deg)`;
+}
 // The game stores the floors hundreds of units apart. Preserve their X/Z registration
 // and stack the real meshes at closer display heights for the overview.
 function assembleFloors(entries,overview) {
@@ -834,6 +942,7 @@ async function openFloor(number,id=null) {
     model = assembleFloors(entries,number === 'all');
     scene.add(model); placeEnvironment(); fitFloor(); applyVisibility();
     controls.enabled = true; setStatus('ready'); renderLabels();
+    if (hereSpot && !hereFocused && Number.isInteger(floor) && floor === (hereSpot.floor ?? floor)) { hereFocused = true; focusHere(); }
     floorToolsReady=Promise.all([...mapTools.map(tool=>tool.setFloor(number,model.children[0].position.y)),syncLiftLinks()]);
   } catch (error) {
     if (request !== own || own.signal.aborted) return;
@@ -860,6 +969,7 @@ if (renderer) {
     stage,scene,camera,canvas,controls,invalidate,selectFloor:queueFloor,getLanguage:()=>language,getLayer:()=>activeLayer,
     arrows:createTacticalArrows(scene),
     getFloorLabel:number=>text('floor'+number),onSelectionChange:updateLinks,
+    onTeleportNear: embedMode ? requestTeleportNear : null,
     isMapPartVisible:visibility.visible,onLiftVisibilityChange:syncLiftLinks,
     getFloorOffset:number => displayedFloor(number)?.position.y ?? 0,
     getFloorMesh:(number=floor) => displayedFloor(number)?.children.find(mesh => mesh.visible && mesh.name === String(number).padStart(2,'0')),

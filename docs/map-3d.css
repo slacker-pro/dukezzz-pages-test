@@ -45,3 +45,12 @@
 .battle-neighbors button { padding:6px 8px; background:var(--panel-alt); text-align:left; line-height:1.4; overflow-wrap:anywhere; }
 .battle-neighbors button:hover { border-color:var(--accent); }
 .map-marker.alt-hover{background:#657bff7a;box-shadow:0 0 0 2px #e5eaff;z-index:10!important}.map-marker.alt-hover .marker-label{display:block}.map-marker.alt-hover .lift-destination{display:block}
+
+/* M key: full-screen exploration-map overlay above the live roam scene. */
+#dw-explore-overlay { position:fixed; inset:0; z-index:100000; display:flex; flex-direction:column; background:#070a13; }
+#dw-explore-overlay .dw-explore-bar { flex:none; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 10px 5px 14px; background:#101728; color:#eef4ff; font:600 13px/1.4 system-ui,sans-serif; border-bottom:1px solid #ffffff24; }
+#dw-explore-overlay .dw-explore-bar strong { font-weight:700; letter-spacing:.02em; }
+#dw-explore-overlay .dw-explore-bar button { cursor:pointer; flex:none; padding:5px 12px; border:1px solid #8fb9ff55; border-radius:8px; background:#213251; color:#fff; font:inherit; }
+#dw-explore-overlay .dw-explore-bar button:hover { background:#2d4570; }
+#dw-explore-overlay .dw-explore-frame { display:block; flex:1; min-height:0; width:100%; border:0; background:#d2d1ce; }
+@media (max-width:600px) { #dw-explore-overlay .dw-explore-bar { font-size:12px; padding:4px 6px 4px 10px; } #dw-explore-overlay .dw-explore-bar button { padding:4px 8px; } }

@@ -286,3 +286,36 @@ body { margin:0; height:100vh; height:100dvh; min-height:0; display:flex; flex-d
   .stitch-filter-panel label,.stitch-filter-subtypes > summary { min-height:38px; }
   #open-energy-stitch { font-size:.8rem; padding-inline:8px; }
 }
+
+/* M key hand-off from 3D roam: "you are here" marker projected on this map. */
+#tactical-here {
+  position:absolute; left:0; top:0; width:0; height:0; z-index:6;
+  pointer-events:none; will-change:transform;
+}
+#tactical-here[hidden] { display:none !important; }
+#tactical-here .tactical-here-dot {
+  position:absolute; left:-8px; top:-8px; width:16px; height:16px; box-sizing:border-box;
+  border-radius:50%; background:#ff4f72; border:2px solid #fff;
+  box-shadow:0 0 0 2px #ff4f72cc, 0 2px 8px #000a;
+}
+#tactical-here .tactical-here-ring {
+  position:absolute; left:-8px; top:-8px; width:16px; height:16px; box-sizing:border-box;
+  border-radius:50%; border:2px solid #ff4f72; animation:tactical-here-ping 1.8s ease-out infinite;
+}
+@keyframes tactical-here-ping {
+  0% { transform:scale(1); opacity:.8; }
+  100% { transform:scale(3.4); opacity:0; }
+}
+#tactical-here .tactical-here-arrow {
+  position:absolute; left:-6px; top:-25px; width:0; height:0;
+  border-left:6px solid transparent; border-right:6px solid transparent; border-bottom:12px solid #ff4f72;
+  transform-origin:6px 25px; filter:drop-shadow(0 1px 2px #0008);
+}
+#tactical-here .tactical-here-label {
+  position:absolute; left:14px; top:-30px; white-space:nowrap; padding:4px 8px;
+  border-radius:7px; background:#ff4f72; color:#fff; font-size:12px; font-weight:750;
+  box-shadow:0 2px 8px #0007;
+}
+@media (prefers-reduced-motion:reduce) {
+  #tactical-here .tactical-here-ring { animation:none; opacity:.45; }
+}

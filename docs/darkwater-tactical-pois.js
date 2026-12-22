@@ -127,7 +127,7 @@ function pointJournal(host) {
   };
 }
 
-export function createTacticalPois({stage,scene,camera,invalidate,selectFloor,focusPosition,getLanguage,getFloorLabel,getFloorOffset,getLayer=()=>null,isMapPartVisible=()=>true,onLiftVisibilityChange,onSelectionChange}) {
+export function createTacticalPois({stage,scene,camera,invalidate,selectFloor,focusPosition,getLanguage,getFloorLabel,getFloorOffset,getLayer=()=>null,isMapPartVisible=()=>true,onLiftVisibilityChange,onSelectionChange,onTeleportNear=null}) {
   const tools = document.getElementById('tactical-tools');
   const filters = document.createElement('details');
   filters.id = 'tactical-filters';
@@ -175,6 +175,43 @@ export function createTacticalPois({stage,scene,camera,invalidate,selectFloor,fo
   const neighbors=document.createElement('details');
   neighbors.className='poi-neighbors';
   extra.prepend(pair,neighbors);
+  // Optional quick-travel action for the 3D-embedded map. Teleport happens only
+  // after the user clicks this button; the parent chooses a walkable landing
+  // with clearance, never the marker/prop coordinate itself.
+  const teleportNear=document.createElement('button');
+  teleportNear.type='button';teleportNear.id='tactical-teleport-near';teleportNear.className='poi-teleport';
+  teleportNear.hidden=!onTeleportNear;
+  teleportNear.title=choose('传送到这个地标附近的安全落脚点','Teleport near this landmark to a safe walkable spot');
+  teleportNear.textContent=choose('传送到附近','Teleport nearby');
+  let teleportSeq=0,teleportReset=0;
+  function resetTeleportNear(){
+    clearTimeout(teleportReset);
+    teleportNear.disabled=false;
+    teleportNear.textContent=choose('传送到附近','Teleport nearby');
+    teleportNear.dataset.state='';
+  }
+  teleportNear.onclick=async()=>{
+    if(!selected||!onTeleportNear||teleportNear.disabled)return;
+    const seq=++teleportSeq,point=selected;
+    clearTimeout(teleportReset);teleportNear.disabled=true;teleportNear.dataset.state='busy';
+    teleportNear.textContent=choose('正在寻找安全落脚点…','Finding a safe spot…');
+    const target={id:point.id,name:pointName(point),floor:point.floor,layer:point.layer,x:-point.world.x,y:point.world.y,z:point.world.z};
+    let result;
+    try{result=await onTeleportNear(target);}catch{result={ok:false,reason:'error'};}
+    if(seq!==teleportSeq||selected?.id!==point.id)return;
+    if(result?.ok)return; // the parent dismisses the overlay on success
+    teleportNear.disabled=false;teleportNear.dataset.state='error';
+    const messages={
+      'no-safe-spot':choose('附近找不到安全的落脚点','No safe landing spot nearby'),
+      'inactive':choose('角色现在不在漫游状态','Roaming is not active'),
+      'invalid':choose('这个地标的位置无效','This landmark has no valid position'),
+      'timeout':choose('传送超时，请重试','Teleport timed out. Try again'),
+      'error':choose('传送失败，请重试','Teleport failed. Try again'),
+    };
+    teleportNear.textContent=messages[result?.reason]||choose('传送失败，请重试','Teleport failed. Try again');
+    teleportReset=setTimeout(()=>{if(selected?.id===point.id&&seq===teleportSeq)resetTeleportNear();},3500);
+  };
+  extra.prepend(teleportNear);
   const hide=document.createElement('button');
   hide.type='button';hide.className='poi-hide-marker';
   detail.querySelector('#tactical-native-details-extra').append(hide);
@@ -278,7 +315,10 @@ export function createTacticalPois({stage,scene,camera,invalidate,selectFloor,fo
       neighbors.hidden=true;
       neighborKey='';
       detail.scrollTop=0;
+      teleportSeq++;
+      resetTeleportNear();
     }
+    teleportNear.hidden=!onTeleportNear;
     showTint(p); journal(p.id);
     detail.dataset.point=p.id; detail.hidden=false;
     planner.select(p);

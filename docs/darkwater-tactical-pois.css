@@ -82,6 +82,11 @@
 .poi-tint button:disabled { opacity:.55; cursor:default; }
 .poi-pair { margin-top:8px; font-size:13px; line-height:1.4; text-align:start; background:#d9f7fc; color:#104964; border-color:#8fc9d9; }
 .poi-tint button:enabled:hover,.poi-pair:hover { border-color:currentColor; }
+.poi-teleport { width:100%; box-sizing:border-box; margin-top:10px; padding:8px 10px; border:1px solid #69b7ff; border-radius:6px; background:#dff4ff; color:#0e4265; font:inherit; font-weight:700; font-size:13px; line-height:1.4; text-align:center; cursor:pointer; }
+.poi-teleport:hover:enabled,.poi-teleport:focus-visible { border-color:#0e4265; }
+.poi-teleport:disabled { opacity:.72; cursor:default; }
+.poi-teleport[data-state="error"] { background:#ffe0dd; border-color:#de8e84; color:#7a241b; font-weight:600; }
+.poi-teleport[hidden] { display:none; }
 #tactical-poi-detail .boss-source-link { display:inline-block; margin-top:6px; padding-block:3px; color:inherit; text-decoration:underline; text-underline-offset:3px; font-size:13px; font-weight:600; }
 .poi-boss-reward { border-top:1px solid var(--overlay-line); padding-top:7px; font-size:13px; margin-top:8px; line-height:1.45; }
 .poi-note { margin:8px 0 0; line-height:1.45; }

@@ -78,6 +78,10 @@
     const english = language === 'en';
     return section.name[Number(english)] + (english ? ' · Map ' : ' · 图 ') + id.split('-')[1];
   }
+  function floorOf(id) {
+    const section = byLayer.get(id);
+    return section ? sections.indexOf(section) + 1 : 0;
+  }
   function fillSelect(picker, selected, language) {
     if (picker.dataset.language !== language) {
       picker.replaceChildren(...sections.map(section => {
@@ -207,5 +211,5 @@
     picker.addEventListener('change', () => goToLayer(picker.value));
     floorPicker?.addEventListener('change', () => goToLayer(sections[Number(floorPicker.value)-1]?.layers[0]));
   }
-  window.DUKE_DARKWATER_LAYERS = {valid,fromSearch,label,fillSelect,sync3D,setTacticalPoint,syncLandingMode,departure,travel,arrival,landing};
+  window.DUKE_DARKWATER_LAYERS = {valid,fromSearch,label,floorOf,fillSelect,sync3D,setTacticalPoint,syncLandingMode,departure,travel,arrival,landing};
 })();

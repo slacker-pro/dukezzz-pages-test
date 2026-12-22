@@ -20,7 +20,10 @@ const words = {
   erase:['橡皮擦','Eraser'],eraseHint:['点按或拖动擦除局部路线，碰到直线箭头会擦除整支','Tap or drag to erase part of a route. Touch an arrow to erase it.'],
   changed:['路线已在其他页面更改','This route changed in another tab'],
   markerChanged:['其他页面已更改或删除这个标记，本次未保存。请先复制需要保留的内容，再重新打开标记。','This marker changed or was deleted in another tab. Your edits were not saved. Copy what you need, then reopen the marker.'],
-  failed:['无法保存个人记录','Could not save personal data'], loading:['无法读取楼层坐标，点按钮重试','Floor coordinates unavailable. Select the tool to retry.']
+  failed:['无法保存个人记录','Could not save personal data'], loading:['无法读取楼层坐标，点按钮重试','Floor coordinates unavailable. Select the tool to retry.'],
+  teleportNear:['传送到附近','Teleport nearby'], teleportBusy:['正在寻找安全落脚点…','Finding a safe spot…'],
+  teleportNoSpot:['附近找不到安全的落脚点','No safe landing spot nearby'], teleportInactive:['角色现在不在漫游状态','Roaming is not active'],
+  teleportTimeout:['传送超时，请重试','Teleport timed out. Try again'], teleportFailed:['传送失败，请重试','Teleport failed. Try again']
 };
 function element(tag, parent, attributes={}) {
   const node = document.createElement(tag);
@@ -69,7 +72,7 @@ function floorHeightLookup(mesh) {
   };
 }
 
-export function createPersonalMapTools({stage,camera,getLanguage,getFloorMesh,getFloorSurfaces,getFloorOffset,getLayer,isMapPartVisible,selectFloor,canvas,invalidate,arrows}) {
+export function createPersonalMapTools({stage,camera,getLanguage,getFloorMesh,getFloorSurfaces,getFloorOffset,getLayer,isMapPartVisible,selectFloor,canvas,invalidate,arrows,onTeleportNear=null}) {
   const shortcuts=document.querySelector('#tactical-actions .tactical-personal-shortcuts');
   const menu=element('details',shortcuts,{id:'tactical-drawing-menu',name:'darkwater-map-panels'});
   const strings = [];
@@ -134,6 +137,8 @@ export function createPersonalMapTools({stage,camera,getLanguage,getFloorMesh,ge
     if(original)saveMarker(editing.id,null,original);
   });
   const move=button(actions,'move',()=>{const point=edited();dialog.close();void begin('marker',point);});
+  const teleportButton=button(actions,'teleportNear',()=>{void teleportMarkerNear();});
+  teleportButton.hidden=!onTeleportNear;
   button(actions,'cancel',()=>dialog.close());
   label(element('button',actions,{type:'submit'}),'save');
   let floor=null, slices=[], meta, load, editing=null, original=null, mode='', moving=null, draft=null, pointer=null, lastScreen=null;
@@ -309,7 +314,26 @@ export function createPersonalMapTools({stage,camera,getLanguage,getFloorMesh,ge
     type.value=point.type || 'custom';
     kindPicker.reset(!saved);
     remove.hidden=move.hidden=!saved;
+    teleportButton.hidden=!onTeleportNear||!saved;
     dialog.showModal();name.focus();
+  }
+  let teleportBusy=false;
+  async function teleportMarkerNear() {
+    if(!onTeleportNear||teleportBusy||!editing)return;
+    const slice=slices.find(item=>item.id===editing.layer);
+    if(!slice){feedback.textContent=t('teleportFailed');return;}
+    const world=mapPosition(editing,slice);
+    const target={id:editing.id||'',name:name.value.trim()||editing.label||t('marker'),layer:editing.layer,floor:slice.group,
+      x:world.x,y:(world.y-.12-getFloorOffset(slice.group))/1.5,z:world.z};
+    feedback.textContent='';
+    teleportBusy=true;teleportButton.disabled=true;teleportButton.textContent=t('teleportBusy');
+    let result;
+    try{result=await onTeleportNear(target);}catch{result={ok:false,reason:'error'};}
+    teleportBusy=false;teleportButton.disabled=false;teleportButton.textContent=t('teleportNear');
+    if(result?.ok)return; // the parent dismisses the whole exploration overlay on success
+    const key=result?.reason==='no-safe-spot'?'teleportNoSpot':result?.reason==='inactive'?'teleportInactive':
+      result?.reason==='timeout'?'teleportTimeout':'teleportFailed';
+    feedback.textContent=t(key);
   }
   form.onsubmit=event=>{
     event.preventDefault();const point=edited();if(!point.label)return;
