@@ -7,6 +7,7 @@ import { loadMapScene } from './map-3d-loader.js?v=20261202-pages-live34-1';
 import { createNavigation } from './map-3d-navigation.js?v=20261022-map3d-launch-1';
 import { createRoamController, makeCameraGuard } from './map-3d-roam.js?v=20261222-suite-1';
 import { createRoamMinimap } from './map-3d-minimap.js?v=20261202-pages-live34-1';
+import { createRoadmarkTool } from './map-3d-roadmarks.js?v=20261222-suite-3';
 
 const VERSION = '20261202-map-data-34';
 const MAPS = {
@@ -682,6 +683,7 @@ function sampleNavigationHeight(nav,x,z,layer) {
   if(hits.length)return hits.filter(onLayer).sort((a,b)=>Math.abs(a-(hint??a))-Math.abs(b-(hint??b)))[0]??null;
   return nearest&&onLayer(nearest.y)&&nearest.distance<=(layer?1:2500)?nearest.y:null;
 }
+let roadmarks=null;
 async function start() {
   if(layerId){
     const help=node('p');help.dataset.ui='roamLiftHelp';
@@ -692,6 +694,26 @@ async function start() {
   try {
     if(state.language==='en'&&window.DUKE_I18N)await window.DUKE_I18N.load();
     setupRenderer();
+    // Offline patch: road-discontinuity pin tool. Roots/layers resolve lazily so it
+    // works in both single-layer and stitched modes; camera+scene exist by now.
+    roadmarks=createRoadmarkTool({
+      canvas:$('scene-canvas'),
+      getCamera:()=>camera,
+      getScene:()=>scene,
+      requestRender,
+      getRoots:()=>stitchGroups.length?stitchGroups:(model?[model]:[]),
+      getLayerOf:obj=>{let o=obj;while(o){const i=stitchGroups.indexOf(o);if(i>=0)return stitchLayers[i];if(o===model)return layerId;o=o.parent;}return null;},
+      getStandPoint:()=>{
+        const rs=roam?.getState?.();
+        if(rs?.active)return {x:rs.position[0],y:rs.position[1],z:rs.position[2],layer:layerId};
+        if(controls)return {x:controls.target.x,y:controls.target.y,z:controls.target.z,layer:layerId};
+        return null;
+      },
+      getNavigation:()=>navigationForMap(),
+      focusPoint,
+      toast
+    });
+    window.dukeRoadmarks=roadmarks;
     // Begin the small navigation request alongside the chosen scene. Orbit remains available if it fails.
     void navigationForMap().catch(()=>{});
     let pointsReady = false;
